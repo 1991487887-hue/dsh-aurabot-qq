@@ -5,7 +5,7 @@
 //   - 入站解析（文本 / ref_msg 引用 / 图片 / 语音转文字优先 / 无文字语音 / 文件 / 视频 / self-sent / 群聊开关）
 //   - 出站发送（长文本拆分 / 媒体加密上传 / 语音优先 SILK 语音条、失败降文件 / proactive limited 限流 / 缺 context_token 拒绝）
 //   - getconfig + sendtyping 票据缓存 + 二维码扫码状态机
-import { test } from 'node:test'
+import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
@@ -30,6 +30,12 @@ import {
   MESSAGE_STATE,
   UPLOAD_MEDIA_TYPE,
 } from '../../src/adapters/wechat-clawbot/index.js'
+
+// Node 22 的测试进程如果没别的活句柄，适配器内部 unref 的计时器会让事件循环提前清空，
+// 后面还没跑的测试会被判 cancelled。这里挂一个保活计时器，本文件跑完再放掉。
+const keepAlive = setInterval(() => {}, 1000)
+after(() => clearInterval(keepAlive))
+
 
 let silkAvailable = true
 try {

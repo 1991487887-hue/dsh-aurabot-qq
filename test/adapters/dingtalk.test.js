@@ -4,7 +4,7 @@
 //   - 入站解析（单聊/群聊、picture/file/voice/richText/repliedMsg、self-sent）与媒体下载
 //   - 出站发送（sessionWebhook 优先 vs OpenAPI batchSend/groupMessages/send、图片/文件上传、SendError 分类）
 //   - 本地路径白名单、SSRF 防护与 replyGuard/proactiveGuard 撤销门控
-import { test } from 'node:test'
+import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -26,6 +26,12 @@ import {
   parseDingtalkInbound,
   TOPIC_ROBOT,
 } from '../../src/adapters/dingtalk/index.js'
+
+// Node 22 的测试进程如果没别的活句柄，适配器内部 unref 的计时器会让事件循环提前清空，
+// 后面还没跑的测试会被判 cancelled。这里挂一个保活计时器，本文件跑完再放掉。
+const keepAlive = setInterval(() => {}, 1000)
+after(() => clearInterval(keepAlive))
+
 
 class FakeWs extends EventEmitter {
   constructor(url) {

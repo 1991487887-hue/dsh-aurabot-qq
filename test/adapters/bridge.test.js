@@ -1,6 +1,6 @@
 // F4 · 通用接入端（bridge）测试：契约测试包 + 协议层单测
 // 契约依据：src/gateway/contracts.d.ts、docs/CONTRACTS.md §七/§八；平台端通用包：test/contract/adapter-kit.js
-import { test } from 'node:test'
+import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -8,6 +8,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runAdapterContract, makeCtx } from '../contract/adapter-kit.js'
 import { createBridgeAdapter } from '../../src/adapters/bridge/index.js'
+
+// Node 22 的测试进程如果没别的活句柄，适配器内部 unref 的计时器会让事件循环提前清空，
+// 后面还没跑的测试会被判 cancelled。这里挂一个保活计时器，本文件跑完再放掉。
+const keepAlive = setInterval(() => {}, 1000)
+after(() => clearInterval(keepAlive))
+
 
 const TOKEN = 'bridge-test-token'
 

@@ -4,7 +4,7 @@
 //   - 入站 text/voice/image/file/mixed/quote、群 @ 前缀剥离、aeskey 绝不泄露进 parts/raw
 //   - AES-256-CBC + 32 字节块 PKCS#7 文件加解密闭环及异常填充拒绝
 //   - 出站 aibot_respond_msg 流式首回、aibot_send_msg 主动发送与三步分片上传 (init/chunk/finish)
-import { test } from 'node:test'
+import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { randomBytes } from 'node:crypto'
@@ -24,6 +24,12 @@ import {
   parseWecomInbound,
   WECOM_WS_CMD,
 } from '../../src/adapters/wecom/index.js'
+
+// Node 22 的测试进程如果没别的活句柄，适配器内部 unref 的计时器会让事件循环提前清空，
+// 后面还没跑的测试会被判 cancelled。这里挂一个保活计时器，本文件跑完再放掉。
+const keepAlive = setInterval(() => {}, 1000)
+after(() => clearInterval(keepAlive))
+
 
 class FakeWecomWs extends EventEmitter {
   constructor(url, behavior = {}) {
