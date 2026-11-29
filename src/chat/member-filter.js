@@ -1,4 +1,8 @@
 // 群消息入口过滤；纯配置判断，不联网、不创建计时器。
+import { isOwner } from './access.js'
+import { parseChatId } from '../gateway/address.js'
+
+const legacyPlatform = parseChatId('private:0').platform
 const id = value => typeof value === 'string' && /^[1-9]\d{4,11}$/.test(value)
 export function validMemberFilter(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value) &&
@@ -21,10 +25,12 @@ export function normalizeMemberFilter(value) {
   }
   return { enabled: value?.enabled !== false, rules }
 }
-export function ignoredGroupMember(cfg, msg) {
+export function ignoredGroupMember(cfg, msg, identity) {
   if (msg?.kind !== 'group' || cfg.memberFilter?.enabled !== true) return false
+  const platform = msg.platform || parseChatId(msg.chatId)?.platform || legacyPlatform
+  if (platform !== legacyPlatform) return false
   const user = String(msg.userId || ''), group = String(msg.groupId || '')
-  if (!id(user) || !id(group) || user === String(cfg.ownerQQ || '')) return false
+  if (!id(user) || !id(group) || isOwner(identity, user, platform)) return false
   return (cfg.memberFilter.rules || []).some(r => r.userId === user &&
     (r.scope === 'all' || (r.scope === 'groups' && r.groups.includes(group))))
 }
