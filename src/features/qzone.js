@@ -201,7 +201,9 @@ export function createQzone({ getConfig, onebot: rawOnebot, hub, log, onDiary, p
         '不要分条、不要 |||、不要 <voice>/<sticker> 标记、不要 Markdown、不要加引号，只输出说说正文本身。',
       ].join('\n\n')
       let text = await hub.runSystemTurn('diary', '空间日记', prompt, ...(preview ? [{ noTools: true, key: 'preview' }] : []))
-      text = String(text || '').replace(/\|\|\|/g, ' ').replace(/<[^>]+>/g, '').replace(/^["「“]|["」”]$/g, '').trim()
+      // 先清洗再截断：模型续写下一轮提示词时，截断会把【写空间日记】头保留下来发出去。
+      text = cleanOutboundText(String(text || ''), { promptSources: [prompt], userText: prompt, warn: (message) => log.warn(`空间日记：${message}`) })
+        .replace(/\|\|\|/g, ' ').replace(/<[^>]+>/g, '').replace(/^["「“]|["」”]$/g, '').trim()
       if (text.length > cfg.maxChars + 20) text = text.slice(0, cfg.maxChars + 20)
       if (!text || text === '[沉默]') return { ok: false, message: '她这次没写出来' }
       // 配图：面板「日记配图」开着时，从今天画的图 / 今天收的表情包里挑一张；挑不到就只发文字

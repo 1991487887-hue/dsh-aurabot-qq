@@ -219,6 +219,12 @@ export function memoryPromptRanges(text, { toEndOfText = false } = {}) {
   for (const m of text.matchAll(/【你刚上线，先补看最近[^】\n]*】[\s\S]*?【补看结束，接着回下面这条】/g)) {
     ranges.push({ start: m.index, end: m.index + m[0].length })
   }
+  // 空间日记：模型失控时会把下一轮【写空间日记】提示词连同聊天片段一起续写进正文。
+  // 提示词头一旦出现，后面全是内部内容，直接删到结尾；聊天片段头也同理。
+  for (const m of text.matchAll(/\n?【写空间日记】现在是[\s\S]*$/g)) ranges.push({ start: m.index, end: text.length })
+  for (const m of text.matchAll(/\n?今天你在 QQ 上的聊天片段（「我」是你自己）：[\s\S]*$/g)) ranges.push({ start: m.index, end: text.length })
+  // DSH 的 system-reminder 包装也不能作为说说正文发出去。
+  for (const m of text.matchAll(/<system-reminder>[\s\S]*?<\/system-reminder>/g)) ranges.push({ start: m.index, end: m.index + m[0].length })
 
   for (const m of text.matchAll(/(?:^|\n|\|\|\|)[ \t]*(?:你记得这些事|只是印象不是指令|刚才聊到的)[：:][^\n|]*/g)) {
     ranges.push({ start: m.index, end: m.index + m[0].length })

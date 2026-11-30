@@ -259,3 +259,14 @@ test('memsearch 规则不误伤普通聊天和方括号', () => {
     assert.equal(cleanOutboundText(text, { ownerPrivate: true }), text)
   }
 })
+
+test('空间日记：模型复读下一轮提示词时，从提示头删到结尾', () => {
+  const out = cleanOutboundText('今天风很好，出去走了走。\n\n【写空间日记】现在是 12 月 1 日 19:04。\n\n今天你在 QQ 上的聊天片段（「我」是你自己）：\n我：今天吃了白米饭\n\n<system-reminder>Time sampled: 2026-12-01T19:04:00+08:00</system-reminder>', {})
+  assert.equal(out.trim(), '今天风很好，出去走了走。')
+  assert.doesNotMatch(out, /写空间日记|聊天片段|system-reminder/)
+})
+
+test('空间日记：只出现聊天片段头也从该处删到结尾', () => {
+  const out = cleanOutboundText('今天有点累。\n今天你在 QQ 上的聊天片段（「我」是你自己）：\n我：晚安', {})
+  assert.equal(out.trim(), '今天有点累。')
+})

@@ -269,3 +269,28 @@ test('tick：定时写完的日记要留在 history 里，不被旧快照覆盖'
   assert.equal(saved.history.length, 1, '定时写的日记不能被 tick 的旧快照覆盖掉')
   assert.equal(saved.history[0].tid, 't-tick')
 })
+
+test('tick：模型续写下一轮日记提示词/聊天片段时，发布前清掉再截断', async () => {
+  const d = new Date()
+  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  writeJson(dataDir('diary.json'), { plan: { day, times: [0], done: [] }, history: [] })
+  const leak = '今天风很好，出去走了走，还买了杯热豆浆，顺便在路边看了会儿猫。\n\n'
+    + '【写空间日记】现在是 12 月 1 日 19:04。\n\n'
+    + '今天你在 QQ 上的聊天片段（「我」是你自己）：\n我：今天吃了白米饭\n\n'
+    + '<system-reminder>Time sampled: 2026-12-01T19:04:00+08:00</system-reminder>'
+  const hub = { chatLogOf: () => [], async runSystemTurn() { return leak } }
+  const cfg = { enabled: true, dryRun: false, diary: { enabled: true, visibility: 'all', minChars: 8, maxChars: 140, attachImage: false } }
+  const onebot = mockOnebot([{ tid: 't-leak' }])
+  const qzone = createQzone({ getConfig: () => cfg, onebot, hub, log: noopLog })
+
+  await qzone.tick()
+
+  const sent = onebot.calls.find((c) => c.action === 'send_qzone_msg')
+  assert.ok(sent, '应当发布了说说')
+  assert.doesNotMatch(sent.params.content, /【写空间日记】/)
+  assert.doesNotMatch(sent.params.content, /今天你在 QQ 上的聊天片段/)
+  assert.doesNotMatch(sent.params.content, /system-reminder/)
+  assert.match(sent.params.content, /今天风很好/)
+  const saved = readJson(dataDir('diary.json'), () => ({}))
+  assert.doesNotMatch(saved.history[0].text, /【写空间日记】/)
+})
