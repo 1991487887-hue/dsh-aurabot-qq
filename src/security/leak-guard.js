@@ -116,8 +116,16 @@ const CHAT_RECORD_LINE = new RegExp(
 // 私聊标签很明确，省略时间、昵称带括号的变体也拦。遇到气泡边界就停止。
 const BUBBLE_START = '(?:^|(?<=\\|\\|\\|))[ \\t]*'
 const BUBBLE_TEXT = '(?:(?!\\|\\|\\|)[^\\n])*'
+// 2026-12-01 私聊事故：模型把注入的记忆块和她自己的话连成一串，块的结尾直接贴着
+// 「【私聊】[21:34] G(QQ号)：…」，这时「【私聊】」不在行首也不在气泡开头，上面那条认不出来。
+// 这里再放宽一个口径：前面是标点/空白/引号收尾也算一条新记录的开头（`傻鱼（你现在…` 这种衔接不再要求换行）。
+const SOFT_BUBBLE_START = '(?<![^\\s。！？…~～）)】」』”’|])[ \\t]*'
 const PRIVATE_RECORD_LINE = new RegExp(
   `${BUBBLE_START}(?:\\[\\d{1,2}\\][ \\t]*)?【私聊[^】\\n]*】[ \\t]*(?:${CHAT_TIME}[ \\t]+)?[^\\n|]{1,120}?[（(][ \\t]*${QQ_ID}[ \\t]*[）)][ \\t]*[：:]${BUBBLE_TEXT}`,
+  'gm',
+)
+const PRIVATE_RECORD_LOOSE = new RegExp(
+  `${SOFT_BUBBLE_START}(?:\\[\\d{1,2}\\][ \\t]*)?【私聊[^】\\n]*】[ \\t]*(?:${CHAT_TIME}[ \\t]+)?[^\\n|]{1,120}?[（(][ \\t]*${QQ_ID}[ \\t]*[）)][ \\t]*[：:]${BUBBLE_TEXT}`,
   'gm',
 )
 const HISTORY_MEMO = new RegExp(
@@ -129,14 +137,26 @@ const HISTORY_MEMO = new RegExp(
 export function chatRecordRanges(text) {
   const raw = String(text ?? '')
   const ranges = []
-  for (const re of [PRIVATE_RECORD_LINE, CHAT_RECORD_LINE]) {
+  for (const re of [PRIVATE_RECORD_LINE, PRIVATE_RECORD_LOOSE, CHAT_RECORD_LINE]) {
     for (const m of raw.matchAll(re)) {
       let end = m.index + m[0].length
       if (raw[end] === '\n') end += 1
       ranges.push({ start: m.index, end })
     }
   }
-  return ranges
+  return mergeOverlapping(ranges)
+}
+
+/** 合并重叠区间（保留并集），不改变调用方既有的拼接语义。 */
+function mergeOverlapping(ranges) {
+  const sorted = [...ranges].sort((a, b) => a.start - b.start || b.end - a.end)
+  const out = []
+  for (const r of sorted) {
+    const last = out.at(-1)
+    if (last && r.start <= last.end) last.end = Math.max(last.end, r.end)
+    else out.push({ ...r })
+  }
+  return out
 }
 
 /**
@@ -174,6 +194,47 @@ function parenthesisEnd(text, start) {
   return text.length
 }
 
+/** 从命中短语往前找配对的开括号（反向数括号深度）；找不到返回 -1。 */
+function parenthesisStartBefore(text, index) {
+  let depth = 0
+  for (let i = index; i >= 0; i--) {
+    const ch = text[i]
+    if (ch === '）' || ch === ')') depth++
+    else if (ch === '（' || ch === '(') {
+      if (depth === 0) return i
+      depth--
+    }
+  }
+  return -1
+}
+
+/** 块内一路吃到空行或气泡分隔符为止（与 INJECTED_BLOCK_HEAD 的口径一致）。 */
+function blockEnd(text, start) {
+  const tail = text.slice(start).search(/\n[ \t]*\n|\|\|\|/)
+  return tail < 0 ? text.length : start + tail
+}
+
+/**
+ * 编号清单型注入块（【这些别学】/【真人怎么说的】）：块头一行 + 若干「1. …」条目。
+ * 不能按空行截断 —— 模型抄完清单常直接接着写自己的回复，中间不空行，按空行会把她的话一起删掉。
+ * 所以只吃「块头 + 连续的编号条目」，第一个不像条目的行就停。
+ */
+function listBlockEnd(text, start) {
+  let end = start
+  let first = true
+  for (const line of text.slice(start).split('\n')) {
+    const numbered = /^[ \t]*\d+[.、)][ \t]*/.test(line)
+    // 「自己别用这种调子说话。」是 anti-bot 清单的固定收尾句，吃到它就收工。
+    const closer = /^[ \t]*自己别用这种调子说话[。.]?[ \t]*$/.test(line)
+    if (!first && !numbered && !closer) break
+    first = false
+    end += line.length + 1
+    if (closer) break
+  }
+  // 连收尾行的换行一起吃掉，否则删完会留下一个空白行把她的回复顶下去。
+  return Math.min(end, text.length)
+}
+
 /** 运行时的记忆摘录按原文格式清理，主人询问人设时的复读豁免不适用。 */
 export function memoryTranscriptRanges(text) {
   const ranges = []
@@ -186,6 +247,25 @@ export function memoryTranscriptRanges(text) {
   }
   for (const m of text.matchAll(HISTORY_MEMO)) {
     ranges.push({ start: m.index, end: m.index + m[0].length })
+  }
+  return ranges
+}
+
+// 模块往本轮消息里追加的「状态提示」：心情块（src/features/mood.js:283）、
+// 目的驱动块（src/modules/purpose 的 drivesRule，features/module.js:1214）。
+// 它们不在系统提示词里，也不匹配 MEMORY_HEAD，所以既删不掉也进不了指纹
+// （2026-12-01 私聊事故：心情块被原样发出去）。这里按固定句式直接认。
+const MOOD_HINT_HEAD = /（你现在[^\n（）]{0,80}。这会自然地影响你说话：/g
+const DRIVES_HINT_HEAD = /（你最近心里比较想要：/g
+/** 心情/驱动这类括号提示块的删除区间。 */
+export function stateHintRanges(text) {
+  const raw = String(text ?? '')
+  const ranges = []
+  for (const re of [MOOD_HINT_HEAD, DRIVES_HINT_HEAD]) {
+    for (const m of raw.matchAll(re)) {
+      const start = parenthesisStartBefore(raw, m.index)
+      ranges.push({ start: start < 0 ? m.index : start, end: parenthesisEnd(raw, start < 0 ? m.index : start) })
+    }
   }
   return ranges
 }
@@ -224,10 +304,18 @@ export function memoryPromptRanges(text, { toEndOfText = false } = {}) {
     ranges.push({ start: m.index, end: m.index + m[0].length })
   }
   for (const m of text.matchAll(INJECTED_BLOCK_HEAD)) {
-    if (toEndOfText) { ranges.push({ start: m.index, end: text.length }); continue }
-    const tail = text.slice(m.index).search(/\n[ \t]*\n/)
-    ranges.push({ start: m.index, end: tail < 0 ? text.length : m.index + tail })
+    ranges.push({ start: m.index, end: toEndOfText ? text.length : blockEnd(text, m.index) })
   }
+  // 模块自己追加的提示块（anti-bot 的【这些别学】/【真人怎么说的】、identity.js 的【本条请求来源】）。
+  // 它们同样不在系统提示词里，不认的话既删不掉也进不了指纹；块体是编号清单，按清单截断（见 listBlockEnd）。
+  for (const m of text.matchAll(/【这些别学】|【真人怎么说的】/g)) {
+    ranges.push({ start: m.index, end: toEndOfText ? text.length : listBlockEnd(text, m.index) })
+  }
+  for (const m of text.matchAll(/【本条请求来源[^】\n]*】[^\n]*/g)) {
+    ranges.push({ start: m.index, end: m.index + m[0].length })
+  }
+  // 心情块 / 目的驱动块：单行括号提示，按固定句式认（见 stateHintRanges）。
+  ranges.push(...stateHintRanges(text))
   for (const m of text.matchAll(RUNTIME_CONTEXT_HEAD)) {
     ranges.push({ start: m.index, end: toEndOfText ? text.length : runtimeContextEnd(text, m.index) })
   }
@@ -248,6 +336,19 @@ export function memoryPromptRanges(text, { toEndOfText = false } = {}) {
     ranges.push({ start: m[0][0] === '\n' ? m.index + 1 : m.index, end: m.index + m[0].length })
   }
   return ranges
+}
+
+/**
+ * 结构性注入块：记忆摘录、心情块、模块追加的【这些别学】/【真人怎么说的】、【本条请求来源】。
+ * 它们由插件/模块自己拼进本轮消息，不在系统提示词里，所以指纹兜不住；
+ * 也正因为「不是复读」，它们不该享受主人私聊的复读豁免 —— 一律整段删。
+ * 2026-12-01 私聊事故：模型把记忆块和心情块整段当正文发出去，出站只清了其中一半。
+ */
+export function injectedBlockRanges(text) {
+  // 「主人问设定时保留带解释的完整回答」那条豁免不在这里复刻：
+  // 它针对的是**渲染后的**人格/规则正文，由指纹那段（promptTextRanges）判断；
+  // 这里认出的都是注入外壳本身，{‌{aurabot_persona}} 这类未渲染占位符更不该发出去。
+  return memoryPromptRanges(String(text ?? ''))
 }
 
 /** DSH 给模型的图片句柄（#518）：Image "名字" (sha256:...) ; request preview WxHpx.
